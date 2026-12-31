@@ -455,13 +455,42 @@ async def test_paste_empty_clipboard():
 
 
 @pytest.mark.asyncio
-async def test_paste_both_fail():
-    """clipboard_paste returns empty message when both reads fail."""
-    with patch("mcp_clipboard.server.read_clipboard", side_effect=_mock_read_error()):
-        with patch("mcp_clipboard.server.list_clipboard_formats", return_value=[]):
-            result = await clipboard_paste()
+async def test_paste_reports_last_read_error():
+    """When every content read fails, an empty format list is not proof of an empty clipboard."""
+    errors = [ClipboardError(f"{mime} failed") for mime in ("HTML", "plain text", "RTF")]
+    with (
+        patch("mcp_clipboard.server.read_clipboard", side_effect=errors),
+        patch("mcp_clipboard.server.list_clipboard_formats", return_value=[]),
+    ):
+        result = await clipboard_paste()
 
-    assert "Clipboard is empty" in result
+    assert result == "Error reading clipboard: RTF failed"
+
+
+@pytest.mark.asyncio
+async def test_paste_tries_images_after_text_reads_fail():
+    with (
+        patch("mcp_clipboard.server.read_clipboard", side_effect=_mock_read_error()),
+        patch("mcp_clipboard.server.list_clipboard_formats", return_value=["image/png"]),
+        patch("mcp_clipboard.server.read_clipboard_image", return_value=b"png"),
+    ):
+        result = await clipboard_paste()
+
+    assert isinstance(result, Image)
+
+
+@pytest.mark.asyncio
+async def test_paste_reports_image_error_when_all_reads_fail():
+    with (
+        patch("mcp_clipboard.server.read_clipboard", side_effect=_mock_read_error()),
+        patch("mcp_clipboard.server.list_clipboard_formats", return_value=["image/png"]),
+        patch(
+            "mcp_clipboard.server.read_clipboard_image", side_effect=ClipboardError("image failed")
+        ),
+    ):
+        result = await clipboard_paste()
+
+    assert result == "Error reading clipboard: image failed"
 
 
 @pytest.mark.asyncio
@@ -2158,17 +2187,16 @@ async def test_paste_image_format_field_with_params():
 
 
 @pytest.mark.asyncio
-async def test_paste_list_formats_error_falls_through():
-    """clipboard_paste handles ClipboardError from list_clipboard_formats gracefully."""
-    with patch("mcp_clipboard.server.read_clipboard", _mock_read(html="", text="")):
-        with patch(
-            "mcp_clipboard.server.list_clipboard_formats",
-            side_effect=ClipboardError("no clipboard"),
-        ):
-            result = await clipboard_paste()
+@pytest.mark.parametrize("read", [_mock_read(), _mock_read_error()], ids=["empty", "failed"])
+async def test_paste_reports_format_probe_error(read):
+    """Without a format list the clipboard may still contain an image."""
+    with (
+        patch("mcp_clipboard.server.read_clipboard", side_effect=read),
+        patch("mcp_clipboard.server.list_clipboard_formats", side_effect=ClipboardError("busy")),
+    ):
+        result = await clipboard_paste()
 
-    assert isinstance(result, str)
-    assert "empty" in result.lower() or "Clipboard" in result
+    assert result == "Error listing clipboard formats: busy"
 
 
 @pytest.mark.asyncio
