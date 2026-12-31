@@ -165,15 +165,15 @@ def _safe_code_fence(text: str) -> str:
 
 async def _read_clipboard_content(
     selection: str = "clipboard",
-) -> tuple[list[list[str]], str, str]:
+) -> tuple[list[list[str]], str | None, str | None]:
     """Read clipboard and attempt to extract tabular data.
 
     Returns (rows, html, text) where rows may be empty if no table found.
-    html and text are the raw clipboard content (may be empty on error).
+    A successful read may return an empty string. None means the read failed or was skipped.
     """
     rows: list[list[str]] = []
-    html = ""
-    text = ""
+    html: str | None = None
+    text: str | None = None
 
     # Strategy 1: Try HTML clipboard (most reliable for spreadsheets)
     try:
@@ -306,12 +306,17 @@ async def clipboard_paste(
     if html:
         content = extract_html_text(html)
     if not content:
-        content = text
+        content = text or ""
+
+    # Keep trying other formats, but don't call the clipboard empty if every read failed.
+    read_succeeded = html is not None or text is not None
+    last_error: ClipboardError | None = None
 
     # Strategy 3: RTF fallback — try text/rtf when HTML and plain text are empty
     if not content.strip():
         try:
             rtf = await read_clipboard("text/rtf", selection)
+            read_succeeded = True
             if rtf.strip():
                 truncated = len(rtf) > _MAX_CONTENT_CHARS
                 display = rtf[:_MAX_CONTENT_CHARS]
@@ -321,14 +326,15 @@ async def clipboard_paste(
                     result += f"\n\n... [truncated at {_MAX_CONTENT_CHARS:,} characters]"
                 return result
         except ClipboardError as e:
+            last_error = e
             logger.debug("RTF clipboard read failed: %s", e)
 
     # If no text content at all, list formats and dispatch by what's there.
     if not content.strip():
         try:
             formats = await list_clipboard_formats(selection)
-        except ClipboardError:
-            formats = []
+        except ClipboardError as e:
+            return f"Error listing clipboard formats: {e}"
 
         # Split image/* formats: SVG is text-readable XML, everything else
         # is raster bytes. Routing SVG through the raster image path was
@@ -349,6 +355,7 @@ async def clipboard_paste(
             )
             try:
                 data = await read_clipboard_image(mime, selection)
+                read_succeeded = True
                 if data:
                     fmt = base_mime_type(mime).split("/", 1)[1].lower()
                     if fmt not in _IMAGE_SUBTYPE_ALLOWLIST:
@@ -357,6 +364,7 @@ async def clipboard_paste(
             except ClipboardSizeError as e:
                 return f"Clipboard image too large to return: {e}"
             except ClipboardError as e:
+                last_error = e
                 logger.debug("Image read failed: %s", e)
 
         # SVG-only clipboards: read the markup as text and return a fenced
@@ -364,6 +372,7 @@ async def clipboard_paste(
         if svg_formats:
             try:
                 svg_text = await read_clipboard(svg_formats[0], selection)
+                read_succeeded = True
                 if svg_text.strip():
                     truncated = len(svg_text) > _MAX_CONTENT_CHARS
                     display = svg_text[:_MAX_CONTENT_CHARS]
@@ -376,6 +385,7 @@ async def clipboard_paste(
                         result += f"\n\n... [truncated at {_MAX_CONTENT_CHARS:,} characters]"
                     return result
             except ClipboardError as e:
+                last_error = e
                 logger.debug("SVG clipboard read failed: %s", e)
 
         # Non-image binary (audio/video): report but cannot return.
@@ -391,6 +401,9 @@ async def clipboard_paste(
                 f"Clipboard contains binary data ({fmt_list}) which cannot be "
                 f"returned as text. Audio and video are not supported."
             )
+
+        if not read_succeeded and last_error is not None:
+            return f"Error reading clipboard: {last_error}"
 
     return _format_non_tabular(content)
 

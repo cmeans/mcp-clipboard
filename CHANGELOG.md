@@ -8,6 +8,11 @@ All notable changes to this project will be documented here.
 
 - **Bump github-actions group: actions/create-github-app-token 3.3.0→3.4.0** (#166)
 
+### Fixed
+
+- `clipboard_paste` reports the last read error or a failed format lookup
+  instead of claiming the clipboard is empty. (#171) — closes #168
+
 ## [2.6.3] - 2026-10-19
 
 ### Added
